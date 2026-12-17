@@ -60,7 +60,7 @@ function Set-KconfigValue {
     $escapedValue = $Value.Replace('\', '\\').Replace('"', '\"')
     $line = "$Name=`"$escapedValue`""
     if ($Content -match "(?m)^$([regex]::Escape($Name))=") {
-        return [regex]::Replace($Content, "(?m)^$([regex]::Escape($Name))=.*$", $line)
+        return [regex]::Replace($Content, "(?m)^$([regex]::Escape($Name))=.*$", $line.Replace('$', '$$'))
     }
 
     return $Content.TrimEnd() + [Environment]::NewLine + $line + [Environment]::NewLine
@@ -87,6 +87,14 @@ function Set-KconfigInt {
 }
 
 $sourceProject = $PSScriptRoot
+if ($BoardId -notmatch '\A[A-Za-z0-9_-]{1,31}\z') {
+    throw 'Invalid BoardId. Use 1-31 letters, digits, underscores or hyphens.'
+}
+if (-not $BuildOnly) {
+    $history = Join-Path $env:LOCALAPPDATA 'Esp32RemoteAgent\Boards'
+    $record = Join-Path $history ("id-" + $BoardId.ToUpperInvariant() + ".txt")
+    if (Test-Path -LiteralPath $record) { throw "BoardId already reserved: $BoardId" }
+}
 $idfPy = Join-Path $IdfRoot "tools\idf.py"
 $idfExport = Join-Path $IdfRoot "export.ps1"
 
@@ -141,20 +149,9 @@ $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $env:PROCESSOR_ARCHITECTURE = if ($env:PROCESSOR_ARCHITECTURE) { $env:PROCESSOR_ARCHITECTURE } else { "AMD64" }
 $env:IDF_TOOLS_PATH = $IdfToolsPath
 $env:IDF_PYTHON_ENV_PATH = Split-Path -Parent (Split-Path -Parent $IdfPython)
+$env:PATH = (Split-Path -Parent $IdfPython) + ";" + $env:PATH
 
 . $idfExport
-
-$idfArgs = @("-p", $Port)
-if ($EraseFlash) {
-    $idfArgs += "erase-flash"
-}
-$idfArgs += "build"
-if (-not $BuildOnly) {
-    $idfArgs += "flash"
-}
-if ($Monitor) {
-    $idfArgs += "monitor"
-}
 
 Write-Host "[firmware] Source project: $sourceProject"
 Write-Host "[firmware] Temp build path: $TempProjectPath"
@@ -170,9 +167,30 @@ Write-Host "[firmware] WiFi password is not printed."
 
 Push-Location -LiteralPath $TempProjectPath
 try {
-    & $IdfPython $idfPy @idfArgs
+    & $IdfPython $idfPy build
     if ($LASTEXITCODE -ne 0) {
         throw "idf.py failed with exit code $LASTEXITCODE"
+    }
+    if (-not $BuildOnly) {
+        if ($Port -notin [System.IO.Ports.SerialPort]::GetPortNames()) {
+            throw "Serial port unavailable: $Port"
+        }
+        $null = [IO.Directory]::CreateDirectory($history)
+        # CreateNew also rejects a competing process that finished building first.
+        $stream = [IO.File]::Open($record, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+        try {
+            $bytes = $utf8NoBom.GetBytes("$BoardId $Port $(Get-Date -Format o) RESERVED")
+            $stream.Write($bytes, 0, $bytes.Length)
+            $stream.Flush($true)
+        } finally { $stream.Dispose() }
+        $idfArgs = @("-p", $Port)
+        if ($EraseFlash) { $idfArgs += "erase-flash" }
+        $idfArgs += "flash"
+        & $IdfPython $idfPy @idfArgs
+        if ($LASTEXITCODE -ne 0) { throw "Flash failed. BoardId remains reserved: $BoardId" }
+        [IO.File]::AppendAllText($record, " SUCCESS", $utf8NoBom)
+        Write-Host "[firmware] FLASH_OK $BoardId"
+        if ($Monitor) { & $IdfPython $idfPy -p $Port monitor }
     }
 }
 finally {

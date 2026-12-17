@@ -22,7 +22,7 @@
 #include "wifi_client.h"
 
 static const char *TAG = "RelayClient";
-static const char *FIRMWARE_VERSION = "esp-idf-s3-0.2.0";
+static const char *FIRMWARE_VERSION = "esp-idf-s3-0.2.1";
 
 enum {
     HEARTBEAT_INTERVAL_MS = 15000,
@@ -33,7 +33,6 @@ static remote_config_t *s_config;
 static uint8_t s_rx_buffer[MAX_FRAME_PAYLOAD];
 static int64_t s_last_heartbeat_ms;
 static uint16_t s_runtime_assigned_public_port;
-static bool s_relay_online;
 
 static int64_t now_ms(void)
 {
@@ -230,14 +229,12 @@ static void relay_task(void *arg)
 
         if (register_board(relay_fd) != ESP_OK || wait_register_ack(relay_fd) != ESP_OK) {
             close(relay_fd);
-            s_relay_online = false;
-            status_led_set_disconnected();
+            status_led_set_relay(false);
             vTaskDelay(pdMS_TO_TICKS(RECONNECT_DELAY_MS));
             continue;
         }
 
-        s_relay_online = true;
-        status_led_set_connected();
+        status_led_set_relay(true);
 
         while (true) {
             if (process_relay_frame(relay_fd) != ESP_OK) {
@@ -247,14 +244,12 @@ static void relay_task(void *arg)
                 break;
             }
             send_heartbeat_if_needed(relay_fd);
-            status_led_tick(s_relay_online);
             vTaskDelay(pdMS_TO_TICKS(1));
         }
 
         ESP_LOGW(TAG, "relay disconnected, close active tunnels");
         close(relay_fd);
-        s_relay_online = false;
-        status_led_set_disconnected();
+        status_led_set_relay(false);
         tunnel_close_all();
         vTaskDelay(pdMS_TO_TICKS(RECONNECT_DELAY_MS));
     }
